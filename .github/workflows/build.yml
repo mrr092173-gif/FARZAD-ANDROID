@@ -1,3 +1,4 @@
+
 name: Build FARZAD Android APK
 
 on:
@@ -10,10 +11,12 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          ref: main
+      - name: Download source
+        run: |
+          curl --fail --location --retry 3 \
+            https://codeload.github.com/mrr092173-gif/FARZAD-ANDROID/tar.gz/refs/heads/main \
+            --output source.tar.gz
+          tar -xzf source.tar.gz --strip-components=1
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
