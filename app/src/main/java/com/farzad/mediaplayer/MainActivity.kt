@@ -17,8 +17,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -33,6 +35,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.delay
 
@@ -55,33 +59,59 @@ class MainActivity : ComponentActivity() {
         setContent {
             FarzadPlayerScreen(
                 onLoadTracks = { loadAudioTracks() },
+
                 onPlayTrack = { tracks, index ->
+                    player.stop()
+                    player.clearMediaItems()
+
                     player.setMediaItems(
                         tracks.map { MediaItem.fromUri(it.uri) },
                         index,
                         0L
                     )
+
                     player.prepare()
-                    player.play()
+                    player.playWhenReady = true
                 },
+
                 onToggle = {
-                    if (player.isPlaying) player.pause()
-                    else player.play()
+                    if (player.isPlaying) {
+                        player.pause()
+                    } else {
+                        if (player.playbackState == Player.STATE_IDLE) {
+                            player.prepare()
+                        }
+                        player.play()
+                    }
                 },
+
                 onNext = {
-                    if (player.hasNextMediaItem()) player.seekToNextMediaItem()
+                    if (player.hasNextMediaItem()) {
+                        player.seekToNextMediaItem()
+                        player.play()
+                    }
                 },
+
                 onPrevious = {
-                    if (player.hasPreviousMediaItem()) player.seekToPreviousMediaItem()
+                    if (player.hasPreviousMediaItem()) {
+                        player.seekToPreviousMediaItem()
+                        player.play()
+                    } else {
+                        player.seekTo(0L)
+                    }
                 },
+
                 onSeek = { player.seekTo(it) },
                 currentPosition = { player.currentPosition.coerceAtLeast(0L) },
                 currentDuration = { player.duration.coerceAtLeast(0L) },
                 currentIndex = { player.currentMediaItemIndex },
-                isPlaying = { player.isPlaying }
+                isPlaying = { player.isPlaying },
+                playbackError = { playerError }
             )
         }
     }
+
+    private var playerError by mutableStateOf("")
 
     private fun loadAudioTracks(): List<Track> {
         val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
@@ -110,10 +140,10 @@ class MainActivity : ComponentActivity() {
                 val id = cursor.getLong(idCol)
 
                 tracks += Track(
-                    id,
-                    cursor.getString(titleCol) ?: "Unknown title",
-                    cursor.getString(artistCol) ?: "Unknown artist",
-                    ContentUris.withAppendedId(collection, id)
+                    id = id,
+                    title = cursor.getString(titleCol) ?: "Unknown title",
+                    artist = cursor.getString(artistCol) ?: "Unknown artist",
+                    uri = ContentUris.withAppendedId(collection, id)
                 )
             }
         }
@@ -122,7 +152,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        player.release()
+        if (::player.isInitialized) {
+            player.release()
+        }
         super.onDestroy()
     }
 }
@@ -138,7 +170,8 @@ private fun FarzadPlayerScreen(
     currentPosition: () -> Long,
     currentDuration: () -> Long,
     currentIndex: () -> Int,
-    isPlaying: () -> Boolean
+    isPlaying: () -> Boolean,
+    playbackError: () -> String
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
 
@@ -148,6 +181,7 @@ private fun FarzadPlayerScreen(
     var position by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
     var favorites by remember { mutableStateOf(setOf<Long>()) }
+    var errorMessage by remember { mutableStateOf("") }
 
     var accent by remember { mutableStateOf(Color(0xFF20D887)) }
 
@@ -174,7 +208,9 @@ private fun FarzadPlayerScreen(
     }
 
     LaunchedEffect(permissionGranted) {
-        if (permissionGranted) tracks = onLoadTracks()
+        if (permissionGranted) {
+            tracks = onLoadTracks()
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -182,11 +218,14 @@ private fun FarzadPlayerScreen(
             playing = isPlaying()
             position = currentPosition()
             duration = currentDuration()
+            errorMessage = playbackError()
 
             val index = currentIndex()
-            if (index in tracks.indices) selected = index
+            if (index in tracks.indices) {
+                selected = index
+            }
 
-            delay(500)
+            delay(300)
         }
     }
 
@@ -206,12 +245,11 @@ private fun FarzadPlayerScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 18.dp)
             ) {
 
                 Spacer(Modifier.height(20.dp))
-
-                // HEADER
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -248,8 +286,6 @@ private fun FarzadPlayerScreen(
 
                 Spacer(Modifier.height(20.dp))
 
-                // THEME SELECTOR
-
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -266,8 +302,6 @@ private fun FarzadPlayerScreen(
                 }
 
                 Spacer(Modifier.height(20.dp))
-
-                // NOW PLAYING CARD
 
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -334,11 +368,20 @@ private fun FarzadPlayerScreen(
                             fontSize = 13.sp
                         )
 
+                        if (errorMessage.isNotBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                errorMessage,
+                                color = Color(0xFFFF6478),
+                                fontSize = 12.sp
+                            )
+                        }
+
                         Spacer(Modifier.height(14.dp))
 
-                        val progress = if (duration > 0L)
+                        val progress = if (duration > 0L) {
                             (position.toFloat() / duration).coerceIn(0f, 1f)
-                        else 0f
+                        } else 0f
 
                         Slider(
                             value = progress,
@@ -371,19 +414,22 @@ private fun FarzadPlayerScreen(
                             )
                         }
 
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(16.dp))
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            IconButton(onClick = onPrevious) {
+                            IconButton(
+                                onClick = onPrevious,
+                                modifier = Modifier.size(52.dp)
+                            ) {
                                 Icon(
                                     Icons.Default.SkipPrevious,
-                                    "Previous",
+                                    contentDescription = "Previous",
                                     tint = Color.White,
-                                    modifier = Modifier.size(32.dp)
+                                    modifier = Modifier.size(34.dp)
                                 )
                             }
 
@@ -392,26 +438,29 @@ private fun FarzadPlayerScreen(
                             IconButton(
                                 onClick = onToggle,
                                 modifier = Modifier
-                                    .size(64.dp)
+                                    .size(68.dp)
                                     .background(accent, CircleShape)
                             ) {
                                 Icon(
                                     if (playing) Icons.Default.Pause
                                     else Icons.Default.PlayArrow,
-                                    "Play Pause",
+                                    contentDescription = "Play Pause",
                                     tint = Color.Black,
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier.size(40.dp)
                                 )
                             }
 
                             Spacer(Modifier.width(20.dp))
 
-                            IconButton(onClick = onNext) {
+                            IconButton(
+                                onClick = onNext,
+                                modifier = Modifier.size(52.dp)
+                            ) {
                                 Icon(
                                     Icons.Default.SkipNext,
-                                    "Next",
+                                    contentDescription = "Next",
                                     tint = Color.White,
-                                    modifier = Modifier.size(32.dp)
+                                    modifier = Modifier.size(34.dp)
                                 )
                             }
                         }
@@ -419,8 +468,6 @@ private fun FarzadPlayerScreen(
                 }
 
                 Spacer(Modifier.height(22.dp))
-
-                // LIBRARY HEADER
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -442,7 +489,9 @@ private fun FarzadPlayerScreen(
 
                     TextButton(
                         onClick = {
-                            if (permissionGranted) tracks = onLoadTracks()
+                            if (permissionGranted) {
+                                tracks = onLoadTracks()
+                            }
                         }
                     ) {
                         Text("REFRESH", color = accent)
@@ -462,7 +511,9 @@ private fun FarzadPlayerScreen(
                             "برای نمایش آهنگ‌ها اجازه دسترسی لازم است.",
                             color = Color.White
                         )
+
                         Spacer(Modifier.height(12.dp))
+
                         Button(
                             onClick = {
                                 requestPermission.launch(permission)
@@ -474,8 +525,8 @@ private fun FarzadPlayerScreen(
                 } else if (tracks.isEmpty()) {
                     Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
+                            .fillMaxWidth()
+                            .height(120.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -485,7 +536,10 @@ private fun FarzadPlayerScreen(
                     }
                 } else {
                     LazyColumn(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 350.dp),
+                        userScrollEnabled = false,
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         itemsIndexed(tracks) { index, track ->
@@ -497,9 +551,11 @@ private fun FarzadPlayerScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .background(
-                                        if (isSelected)
+                                        if (isSelected) {
                                             accent.copy(alpha = 0.12f)
-                                        else Color(0xFF151D19),
+                                        } else {
+                                            Color(0xFF151D19)
+                                        },
                                         RoundedCornerShape(15.dp)
                                     )
                                     .clickable {
@@ -545,10 +601,11 @@ private fun FarzadPlayerScreen(
 
                                 IconButton(
                                     onClick = {
-                                        favorites = if (favorite)
+                                        favorites = if (favorite) {
                                             favorites - track.id
-                                        else
+                                        } else {
                                             favorites + track.id
+                                        }
                                     }
                                 ) {
                                     Text(
@@ -588,12 +645,11 @@ private fun ThemeButton(
 
     TextButton(
         onClick = onClick,
-        modifier = Modifier
-            .background(
-                if (selected) color.copy(alpha = 0.18f)
-                else Color(0xFF151D19),
-                RoundedCornerShape(12.dp)
-            )
+        modifier = Modifier.background(
+            if (selected) color.copy(alpha = 0.18f)
+            else Color(0xFF151D19),
+            RoundedCornerShape(12.dp)
+        )
     ) {
         Text(
             title,
