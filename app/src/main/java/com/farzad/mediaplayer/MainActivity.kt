@@ -3,7 +3,10 @@ package com.farzad.mediaplayer
 
 import android.Manifest
 import android.content.ContentUris
+import android.content.Context
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -12,62 +15,109 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.animation.*
+import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.*
+import androidx.compose.ui.geometry.*
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.*
+import androidx.compose.ui.text.font.*
+import androidx.compose.ui.text.style.*
+import androidx.compose.ui.unit.*
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.delay
-import kotlin.math.PI
-import kotlin.math.abs
-import kotlin.math.sin
+import java.util.Locale
 
-data class Track(
+private data class Track(
     val id: Long,
     val title: String,
     val artist: String,
     val uri: Uri
 )
 
-private val Background = Color(0xFF090B10)
-private val Panel = Color(0xFF151922)
-private val PanelLight = Color(0xFF1D2330)
-private val Muted = Color(0xFF929AAA)
+private data class PlayerSettings(
+    val dark: Boolean = true,
+    val colorMode: String = "GREEN",
+    val customColor: String = "#20D887",
+    val buttonStyle: String = "ROUNDED",
+    val font: String = "SANS",
+    val fontSize: Int = 14,
+    val visualizer: String = "BARS",
+    val visualizerEnabled: Boolean = true,
+    val barCount: Int = 42,
+    val barThickness: Int = 4,
+    val iconMode: String = "NOTE",
+    val seekStep: Int = 10
+)
+
+private object SettingsStore {
+
+    private const val PREFS = "farzad_player_settings"
+
+    fun load(context: Context): PlayerSettings {
+        val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+        return PlayerSettings(
+            dark = p.getBoolean("dark", true),
+            colorMode = p.getString("colorMode", "GREEN") ?: "GREEN",
+            customColor = p.getString("customColor", "#20D887") ?: "#20D887",
+            buttonStyle = p.getString("buttonStyle", "ROUNDED") ?: "ROUNDED",
+            font = p.getString("font", "SANS") ?: "SANS",
+            fontSize = p.getInt("fontSize", 14),
+            visualizer = p.getString("visualizer", "BARS") ?: "BARS",
+            visualizerEnabled = p.getBoolean("visualizerEnabled", true),
+            barCount = p.getInt("barCount", 42),
+            barThickness = p.getInt("barThickness", 4),
+            iconMode = p.getString("iconMode", "NOTE") ?: "NOTE",
+            seekStep = p.getInt("seekStep", 10)
+        )
+    }
+
+    fun save(context: Context, settings: PlayerSettings) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("dark", settings.dark)
+            .putString("colorMode", settings.colorMode)
+            .putString("customColor", settings.customColor)
+            .putString("buttonStyle", settings.buttonStyle)
+            .putString("font", settings.font)
+            .putInt("fontSize", settings.fontSize)
+            .putString("visualizer", settings.visualizer)
+            .putBoolean("visualizerEnabled", settings.visualizerEnabled)
+            .putInt("barCount", settings.barCount)
+            .putInt("barThickness", settings.barThickness)
+            .putString("iconMode", settings.iconMode)
+            .putInt("seekStep", settings.seekStep)
+            .apply()
+    }
+
+    fun reset(context: Context): PlayerSettings {
+        val defaults = PlayerSettings()
+        save(context, defaults)
+        return defaults
+    }
+}
 
 class MainActivity : ComponentActivity() {
 
     private lateinit var player: ExoPlayer
 
-    private var playerError by mutableStateOf("")
+    var playerError by mutableStateOf("")
+        private set
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -75,88 +125,69 @@ class MainActivity : ComponentActivity() {
         player = ExoPlayer.Builder(this).build()
 
         player.addListener(object : Player.Listener {
+
             override fun onPlayerError(error: PlaybackException) {
                 playerError = "خطای پخش: ${error.errorCodeName}"
             }
 
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY) {
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_READY) {
                     playerError = ""
                 }
             }
         })
 
         setContent {
-            FarzadPlayerScreen(
-                onLoadTracks = { loadAudioTracks() },
-
-                onPlayTrack = { tracks, index ->
-                    player.stop()
-                    player.clearMediaItems()
-
-                    player.setMediaItems(
-                        tracks.map { MediaItem.fromUri(it.uri) },
-                        index,
-                        0L
-                    )
-
-                    player.prepare()
-                    player.playWhenReady = true
-                },
-
-                onToggle = {
-                    if (player.isPlaying) {
-                        player.pause()
-                    } else {
-                        if (player.playbackState == Player.STATE_IDLE) {
-                            player.prepare()
-                        }
-                        player.play()
-                    }
-                },
-
-                onNext = {
-                    if (player.hasNextMediaItem()) {
-                        player.seekToNextMediaItem()
-                        player.play()
-                    }
-                },
-
-                onPrevious = {
-                    if (player.hasPreviousMediaItem()) {
-                        player.seekToPreviousMediaItem()
-                        player.play()
-                    } else {
-                        player.seekTo(0L)
-                    }
-                },
-
-                onSeek = { player.seekTo(it) },
-
-                onToggleShuffle = {
-                    player.shuffleModeEnabled = !player.shuffleModeEnabled
-                },
-
-                onCycleRepeat = {
-                    player.repeatMode = when (player.repeatMode) {
-                        Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
-                        Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
-                        else -> Player.REPEAT_MODE_OFF
-                    }
-                },
-
-                currentPosition = { player.currentPosition.coerceAtLeast(0L) },
-                currentDuration = { player.duration.coerceAtLeast(0L) },
-                currentIndex = { player.currentMediaItemIndex },
-                isPlaying = { player.isPlaying },
-                isShuffle = { player.shuffleModeEnabled },
-                repeatMode = { player.repeatMode },
-                playbackError = { playerError }
-            )
+            MaterialTheme {
+                FarzadPlayerScreen(
+                    context = this,
+                    player = player,
+                    playerError = playerError,
+                    onClearError = { playerError = "" }
+                )
+            }
         }
     }
 
-    private fun loadAudioTracks(): List<Track> {
+    override fun onDestroy() {
+        super.onDestroy()
+        if (::player.isInitialized) {
+            player.release()
+        }
+    }
+}
+
+@Composable
+private fun FarzadPlayerScreen(
+    context: Context,
+    player: ExoPlayer,
+    playerError: String,
+    onClearError: () -> Unit
+) {
+    var tracks by remember { mutableStateOf(emptyList<Track>()) }
+    var selectedTrack by remember { mutableIntStateOf(-1) }
+    var favorites by remember { mutableStateOf(setOf<Long>()) }
+    var showFavorites by remember { mutableStateOf(false) }
+    var searchText by remember { mutableStateOf("") }
+
+    var settings by remember {
+        mutableStateOf(SettingsStore.load(context))
+    }
+
+    var showSettings by remember { mutableStateOf(false) }
+    var position by remember { mutableLongStateOf(0L) }
+    var duration by remember { mutableLongStateOf(0L) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var permissionGranted by remember { mutableStateOf(false) }
+
+    fun updateSettings(newSettings: PlayerSettings) {
+        settings = newSettings
+        SettingsStore.save(context, newSettings)
+    }
+
+    fun loadTracks() {
+        val result = mutableListOf<Track>()
+
         val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
 
         val projection = arrayOf(
@@ -165,866 +196,655 @@ class MainActivity : ComponentActivity() {
             MediaStore.Audio.Media.ARTIST
         )
 
-        val tracks = mutableListOf<Track>()
+        val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
 
-        contentResolver.query(
+        context.contentResolver.query(
             collection,
             projection,
-            "${MediaStore.Audio.Media.IS_MUSIC} != 0",
+            selection,
             null,
-            "${MediaStore.Audio.Media.TITLE} ASC"
+            "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
         )?.use { cursor ->
 
-            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
-            val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
-            val artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
+            val idColumn = cursor.getColumnIndexOrThrow(
+                MediaStore.Audio.Media._ID
+            )
+
+            val titleColumn = cursor.getColumnIndexOrThrow(
+                MediaStore.Audio.Media.TITLE
+            )
+
+            val artistColumn = cursor.getColumnIndexOrThrow(
+                MediaStore.Audio.Media.ARTIST
+            )
 
             while (cursor.moveToNext()) {
-                val id = cursor.getLong(idCol)
+                val id = cursor.getLong(idColumn)
 
-                tracks += Track(
-                    id = id,
-                    title = cursor.getString(titleCol) ?: "Unknown title",
-                    artist = cursor.getString(artistCol) ?: "Unknown artist",
-                    uri = ContentUris.withAppendedId(collection, id)
+                val title = cursor.getString(titleColumn)
+                    ?: "Unknown Title"
+
+                val artist = cursor.getString(artistColumn)
+                    ?: "Unknown Artist"
+
+                val uri = ContentUris.withAppendedId(
+                    collection,
+                    id
+                )
+
+                result.add(
+                    Track(
+                        id = id,
+                        title = title,
+                        artist = artist,
+                        uri = uri
+                    )
                 )
             }
         }
 
-        return tracks
+        tracks = result
     }
 
-    override fun onDestroy() {
-        if (::player.isInitialized) {
-            player.release()
-        }
-        super.onDestroy()
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        permissionGranted = granted
+        if (granted) loadTracks()
     }
-}
 
-@Composable
-private fun FarzadPlayerScreen(
-    onLoadTracks: () -> List<Track>,
-    onPlayTrack: (List<Track>, Int) -> Unit,
-    onToggle: () -> Unit,
-    onNext: () -> Unit,
-    onPrevious: () -> Unit,
-    onSeek: (Long) -> Unit,
-    onToggleShuffle: () -> Unit,
-    onCycleRepeat: () -> Unit,
-    currentPosition: () -> Long,
-    currentDuration: () -> Long,
-    currentIndex: () -> Int,
-    isPlaying: () -> Boolean,
-    isShuffle: () -> Boolean,
-    repeatMode: () -> Int,
-    playbackError: () -> String
-) {
-    val context = LocalContext.current
-
-    var tracks by remember { mutableStateOf(emptyList<Track>()) }
-    var selected by remember { mutableIntStateOf(-1) }
-    var playing by remember { mutableStateOf(false) }
-    var position by remember { mutableLongStateOf(0L) }
-    var duration by remember { mutableLongStateOf(0L) }
-    var favorites by remember { mutableStateOf(setOf<Long>()) }
-    var errorMessage by remember { mutableStateOf("") }
-    var shuffle by remember { mutableStateOf(false) }
-    var repeat by remember { mutableIntStateOf(Player.REPEAT_MODE_OFF) }
-
-    var accent by remember { mutableStateOf(Color(0xFF20D887)) }
-    var searchText by remember { mutableStateOf("") }
-    var favoritesOnly by remember { mutableStateOf(false) }
-    var showSettings by remember { mutableStateOf(false) }
-
-    val permission =
-        if (Build.VERSION.SDK_INT >= 33)
+    LaunchedEffect(Unit) {
+        val permission = if (Build.VERSION.SDK_INT >= 33) {
             Manifest.permission.READ_MEDIA_AUDIO
-        else
+        } else {
             Manifest.permission.READ_EXTERNAL_STORAGE
+        }
 
-    var permissionGranted by remember {
-        mutableStateOf(
+        permissionGranted =
             ContextCompat.checkSelfPermission(
                 context,
                 permission
             ) == PackageManager.PERMISSION_GRANTED
-        )
-    }
 
-    val requestPermission = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        permissionGranted = granted
-        if (granted) tracks = onLoadTracks()
-    }
-
-    LaunchedEffect(permissionGranted) {
         if (permissionGranted) {
-            tracks = onLoadTracks()
+            loadTracks()
+        } else {
+            permissionLauncher.launch(permission)
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(player) {
         while (true) {
-            playing = isPlaying()
-            position = currentPosition()
-            duration = currentDuration()
-            errorMessage = playbackError()
-            shuffle = isShuffle()
-            repeat = repeatMode()
-
-            val index = currentIndex()
-            if (index in tracks.indices) {
-                selected = index
-            }
-
+            position = player.currentPosition.coerceAtLeast(0L)
+            duration = player.duration.takeIf { it > 0 } ?: 0L
+            isPlaying = player.isPlaying
             delay(300)
         }
     }
 
-    val activeTrack = tracks.getOrNull(selected)
+    fun playTrack(index: Int) {
+        if (index !in tracks.indices) return
 
-    val visibleTracks = tracks.withIndex().filter { indexed ->
-        val matchesSearch =
-            indexed.value.title.contains(searchText, ignoreCase = true) ||
-            indexed.value.artist.contains(searchText, ignoreCase = true)
+        selectedTrack = index
+        onClearError()
 
-        val matchesFavorite =
-            !favoritesOnly || indexed.value.id in favorites
+        player.stop()
+        player.clearMediaItems()
 
-        matchesSearch && matchesFavorite
+        player.setMediaItem(
+            MediaItem.fromUri(tracks[index].uri)
+        )
+
+        player.prepare()
+        player.play()
     }
 
-    MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = accent,
-            background = Background,
-            surface = Panel
-        )
+    fun togglePlayback() {
+        if (player.isPlaying) {
+            player.pause()
+        } else {
+            if (player.mediaItemCount == 0 && tracks.isNotEmpty()) {
+                playTrack(
+                    if (selectedTrack >= 0) selectedTrack else 0
+                )
+            } else {
+                player.play()
+            }
+        }
+    }
+
+    fun nextTrack() {
+        if (tracks.isEmpty()) return
+
+        val next = if (selectedTrack < tracks.lastIndex) {
+            selectedTrack + 1
+        } else {
+            0
+        }
+
+        playTrack(next)
+    }
+
+    fun previousTrack() {
+        if (tracks.isEmpty()) return
+
+        val previous = if (selectedTrack > 0) {
+            selectedTrack - 1
+        } else {
+            tracks.lastIndex
+        }
+
+        playTrack(previous)
+    }
+
+    val filteredTracks = tracks.filter { track ->
+        val matchesSearch =
+            track.title.contains(searchText, ignoreCase = true) ||
+            track.artist.contains(searchText, ignoreCase = true)
+
+        val matchesFavorites =
+            !showFavorites || favorites.contains(track.id)
+
+        matchesSearch && matchesFavorites
+    }
+
+    val accent = when (settings.colorMode) {
+        "BLUE" -> Color(0xFF2196F3)
+        "RED" -> Color(0xFFF44336)
+        "CUSTOM" -> parseHexColor(settings.customColor)
+        else -> Color(0xFF20D887)
+    }
+
+    val backgroundColor = if (settings.dark) {
+        Color(0xFF101216)
+    } else {
+        Color(0xFFF3F5F7)
+    }
+
+    val surfaceColor = if (settings.dark) {
+        Color(0xFF1B1F25)
+    } else {
+        Color.White
+    }
+
+    val mainTextColor = if (settings.dark) {
+        Color.White
+    } else {
+        Color(0xFF20242A)
+    }
+
+    val secondaryTextColor = if (settings.dark) {
+        Color(0xFFADB5C0)
+    } else {
+        Color(0xFF69717D)
+    }
+
+    val fontFamily = when (settings.font) {
+        "SERIF" -> FontFamily.Serif
+        "MONO" -> FontFamily.Monospace
+        else -> FontFamily.SansSerif
+    }
+
+    CompositionLocalProvider(
+        LocalContentColor provides mainTextColor
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            Color(0xFF111923),
-                            Background,
-                            Color(0xFF080A0E)
-                        )
-                    )
-                )
+                .background(backgroundColor)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp)
+                    .padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
 
-                Spacer(Modifier.height(24.dp))
-
                 // HEADER
+
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "亗 FARZAD",
-                            color = accent,
-                            fontSize = 27.sp,
-                            fontWeight = FontWeight.Black,
-                            letterSpacing = 1.sp
-                        )
-                        Text(
-                            "MEDIA PLAYER",
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            letterSpacing = 4.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-
                     Column(
-                        horizontalAlignment = Alignment.End
+                        modifier = Modifier.weight(1f)
                     ) {
                         Text(
-                            "ANDROID EDITION",
+                            text = "亗 FARZAD",
                             color = accent,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.sp
+                            fontSize = 25.sp,
+                            fontWeight = FontWeight.Black,
+                            fontFamily = fontFamily
                         )
-
-                        Spacer(Modifier.height(6.dp))
 
                         Text(
-                            "⚙",
-                            color = Color.White,
-                            fontSize = 25.sp,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable { showSettings = true }
-                                .padding(5.dp)
+                            text = "MEDIA PLAYER",
+                            color = secondaryTextColor,
+                            fontSize = 11.sp,
+                            letterSpacing = 3.sp
                         )
                     }
+
+                    PlayerButton(
+                        text = "⚙",
+                        accent = accent,
+                        style = settings.buttonStyle,
+                        onClick = { showSettings = true }
+                    )
                 }
 
-                Spacer(Modifier.height(22.dp))
-
-                // THEME SELECTOR
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(9.dp)
-                ) {
-                    ThemeChip("GREEN", Color(0xFF20D887), accent) {
-                        accent = Color(0xFF20D887)
-                    }
-                    ThemeChip("BLUE", Color(0xFF299AFF), accent) {
-                        accent = Color(0xFF299AFF)
-                    }
-                    ThemeChip("RED", Color(0xFFFF4965), accent) {
-                        accent = Color(0xFFFF4965)
-                    }
-                }
-
-                Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(18.dp))
 
                 // NOW PLAYING
-                SectionHeader("NOW PLAYING", "در حال پخش", accent)
 
-                Spacer(Modifier.height(10.dp))
-
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(27.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = Panel
-                    )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            surfaceColor,
+                            RoundedCornerShape(24.dp)
+                        )
+                        .border(
+                            1.dp,
+                            accent.copy(alpha = 0.25f),
+                            RoundedCornerShape(24.dp)
+                        )
+                        .padding(18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
+                    Text(
+                        text = "NOW PLAYING",
+                        color = accent,
+                        fontSize = 11.sp,
+                        letterSpacing = 3.sp,
+                        fontWeight = FontWeight.Bold
+                    )
 
-                        // COVER PLACEHOLDER
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(205.dp)
-                                .clip(RoundedCornerShape(22.dp))
-                                .background(
-                                    Brush.linearGradient(
-                                        listOf(
-                                            accent.copy(alpha = 0.35f),
-                                            Color(0xFF202A39),
-                                            Color(0xFF10141D)
-                                        )
-                                    ),
-                                    RoundedCornerShape(22.dp)
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Canvas(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(20.dp)
-                            ) {
-                                drawCircle(
-                                    color = accent.copy(alpha = 0.10f),
-                                    radius = size.minDimension * 0.42f,
-                                    style = Stroke(width = 2.dp.toPx())
-                                )
-                                drawCircle(
-                                    color = accent.copy(alpha = 0.15f),
-                                    radius = size.minDimension * 0.30f,
-                                    style = Stroke(width = 2.dp.toPx())
-                                )
-                            }
+                    Spacer(Modifier.height(18.dp))
 
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Text(
-                                    "♫",
-                                    color = accent,
-                                    fontSize = 76.sp,
-                                    fontWeight = FontWeight.Light
-                                )
-                                Text(
-                                    "FARZAD MUSIC",
-                                    color = Color.White.copy(alpha = 0.7f),
-                                    fontSize = 10.sp,
-                                    letterSpacing = 3.sp
-                                )
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(12.dp)
-                                    .background(
-                                        Color.Black.copy(alpha = 0.35f),
-                                        RoundedCornerShape(20.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(145.dp)
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(
+                                        accent.copy(alpha = 0.9f),
+                                        accent.copy(alpha = 0.25f),
+                                        surfaceColor
                                     )
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                            ) {
-                                Text(
-                                    "♫  PLAYER",
-                                    color = accent,
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.Bold
+                                ),
+                                RoundedCornerShape(28.dp)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = when (settings.iconMode) {
+                                "DISC" -> "💿"
+                                "BARS" -> "▥"
+                                "WAVE" -> "〰"
+                                else -> "♫"
+                            },
+                            fontSize = 65.sp,
+                            color = Color.White
+                        )
+                    }
+
+                    Spacer(Modifier.height(18.dp))
+
+                    Text(
+                        text = tracks.getOrNull(selectedTrack)?.title
+                            ?: "هنوز آهنگی انتخاب نشده",
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2
+                    )
+
+                    Text(
+                        text = tracks.getOrNull(selectedTrack)?.artist
+                            ?: "FARZAD MEDIA PLAYER",
+                        color = secondaryTextColor,
+                        fontSize = 13.sp
+                    )
+
+                    Spacer(Modifier.height(16.dp))
+
+                    if (settings.visualizerEnabled) {
+                        FarzadVisualizer(
+                            accent = accent,
+                            mode = settings.visualizer,
+                            count = settings.barCount,
+                            thickness = settings.barThickness
+                        )
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+
+                    Slider(
+                        value = if (duration > 0) {
+                            position.toFloat().coerceIn(0f, duration.toFloat())
+                        } else 0f,
+                        onValueChange = {
+                            position = it.toLong()
+                        },
+                        onValueChangeFinished = {
+                            player.seekTo(position)
+                        },
+                        valueRange = 0f..(duration.coerceAtLeast(1L).toFloat()),
+                        colors = SliderDefaults.colors(
+                            thumbColor = accent,
+                            activeTrackColor = accent,
+                            inactiveTrackColor = secondaryTextColor.copy(alpha = 0.3f)
+                        )
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = formatTime(position),
+                            color = secondaryTextColor,
+                            fontSize = 11.sp
+                        )
+
+                        Text(
+                            text = formatTime(duration),
+                            color = secondaryTextColor,
+                            fontSize = 11.sp
+                        )
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        PlayerButton(
+                            text = "⏮",
+                            accent = accent,
+                            style = settings.buttonStyle,
+                            onClick = { previousTrack() }
+                        )
+
+                        PlayerButton(
+                            text = "⏪",
+                            accent = accent,
+                            style = settings.buttonStyle,
+                            onClick = {
+                                player.seekTo(
+                                    (player.currentPosition -
+                                        settings.seekStep * 1000L)
+                                        .coerceAtLeast(0L)
                                 )
                             }
-                        }
-
-                        Spacer(Modifier.height(18.dp))
-
-                        Text(
-                            activeTrack?.title ?: "FARZAD MEDIA PLAYER",
-                            color = Color.White,
-                            fontSize = 19.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
                         )
 
-                        Spacer(Modifier.height(5.dp))
-
-                        Text(
-                            activeTrack?.artist ?: "Select a track to play",
-                            color = Muted,
-                            fontSize = 13.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-
-                        Spacer(Modifier.height(15.dp))
-
-                        // DECORATIVE VISUALIZER
-                        MusicVisualizer(
+                        PlayerButton(
+                            text = if (isPlaying) "Ⅱ" else "▶",
                             accent = accent,
-                            playing = playing,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(65.dp)
+                            style = settings.buttonStyle,
+                            large = true,
+                            onClick = { togglePlayback() }
                         )
 
+                        PlayerButton(
+                            text = "⏩",
+                            accent = accent,
+                            style = settings.buttonStyle,
+                            onClick = {
+                                val end = player.duration
+                                    .takeIf { it > 0 }
+                                    ?: Long.MAX_VALUE
+
+                                player.seekTo(
+                                    (player.currentPosition +
+                                        settings.seekStep * 1000L)
+                                        .coerceAtMost(end)
+                                )
+                            }
+                        )
+
+                        PlayerButton(
+                            text = "⏭",
+                            accent = accent,
+                            style = settings.buttonStyle,
+                            onClick = { nextTrack() }
+                        )
+                    }
+
+                    if (playerError.isNotBlank()) {
                         Spacer(Modifier.height(12.dp))
 
-                        // PROGRESS
-                        val progress = if (duration > 0L) {
-                            (position.toFloat() / duration)
-                                .coerceIn(0f, 1f)
-                        } else 0f
-
-                        Slider(
-                            value = progress,
-                            onValueChange = {
-                                if (duration > 0L) {
-                                    onSeek((it * duration).toLong())
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = SliderDefaults.colors(
-                                thumbColor = accent,
-                                activeTrackColor = accent,
-                                inactiveTrackColor = Color(0xFF394150)
-                            )
+                        Text(
+                            text = playerError,
+                            color = Color(0xFFFF5252),
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center
                         )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                formatTime(position),
-                                color = Muted,
-                                fontSize = 11.sp
-                            )
-                            Text(
-                                formatTime(duration),
-                                color = Muted,
-                                fontSize = 11.sp
-                            )
-                        }
-
-                        Spacer(Modifier.height(14.dp))
-
-                        // PLAYBACK CONTROLS
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            ControlButton("|◀", "Previous", onPrevious)
-
-                            Spacer(Modifier.width(20.dp))
-
-                            Box(
-                                modifier = Modifier
-                                    .size(68.dp)
-                                    .background(
-                                        Brush.linearGradient(
-                                            listOf(
-                                                accent,
-                                                accent.copy(alpha = 0.72f)
-                                            )
-                                        ),
-                                        CircleShape
-                                    )
-                                    .clickable { onToggle() },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    if (playing) "Ⅱ" else "▶",
-                                    color = Color.Black,
-                                    fontSize = 29.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-
-                            Spacer(Modifier.width(20.dp))
-
-                            ControlButton("▶|", "Next", onNext)
-                        }
-
-                        Spacer(Modifier.height(18.dp))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            SmallControl(
-                                title = if (shuffle) "SHUFFLE ON" else "SHUFFLE",
-                                symbol = "⤨",
-                                active = shuffle,
-                                accent = accent,
-                                onClick = onToggleShuffle
-                            )
-
-                            SmallControl(
-                                title = when (repeat) {
-                                    Player.REPEAT_MODE_ONE -> "REPEAT ONE"
-                                    Player.REPEAT_MODE_ALL -> "REPEAT ALL"
-                                    else -> "REPEAT"
-                                },
-                                symbol = "⟳",
-                                active = repeat != Player.REPEAT_MODE_OFF,
-                                accent = accent,
-                                onClick = onCycleRepeat
-                            )
-                        }
-
-                        if (errorMessage.isNotBlank()) {
-                            Spacer(Modifier.height(12.dp))
-                            Text(
-                                errorMessage,
-                                color = Color(0xFFFF6478),
-                                fontSize = 12.sp
-                            )
-                        }
                     }
                 }
 
-                Spacer(Modifier.height(25.dp))
+                Spacer(Modifier.height(20.dp))
 
-                // MUSIC LIBRARY
+                // MUSIC LIBRARY HEADER
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "MY MUSIC",
-                            color = Color.White,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            "${tracks.size} TRACKS",
-                            color = accent,
-                            fontSize = 10.sp,
-                            letterSpacing = 2.sp
-                        )
-                    }
+                    Text(
+                        text = "کتابخانه موسیقی",
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
 
-                    TextButton(
-                        onClick = {
-                            if (permissionGranted) {
-                                tracks = onLoadTracks()
-                            }
-                        }
-                    ) {
-                        Text("↻ REFRESH", color = accent)
-                    }
+                    Text(
+                        text = "${filteredTracks.size} آهنگ",
+                        color = accent,
+                        fontSize = 12.sp
+                    )
                 }
 
                 Spacer(Modifier.height(12.dp))
 
                 // SEARCH
-                Row(
+
+                BasicTextField(
+                    value = searchText,
+                    onValueChange = { searchText = it },
+                    singleLine = true,
+                    textStyle = LocalTextStyle.current.copy(
+                        color = mainTextColor,
+                        fontSize = 14.sp
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(15.dp))
-                        .background(Panel)
-                        .padding(horizontal = 15.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("⌕", color = accent, fontSize = 22.sp)
-                    Spacer(Modifier.width(10.dp))
-
-                    BasicTextField(
-                        value = searchText,
-                        onValueChange = { searchText = it },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        textStyle = androidx.compose.ui.text.TextStyle(
-                            color = Color.White,
-                            fontSize = 14.sp
-                        ),
-                        decorationBox = { innerTextField ->
-                            Box {
-                                if (searchText.isEmpty()) {
-                                    Text(
-                                        "جستجوی نام آهنگ یا خواننده...",
-                                        color = Muted,
-                                        fontSize = 13.sp
-                                    )
-                                }
-                                innerTextField()
-                            }
-                        }
-                    )
-
-                    if (searchText.isNotEmpty()) {
-                        Text(
-                            "×",
-                            color = Muted,
-                            fontSize = 21.sp,
-                            modifier = Modifier.clickable {
-                                searchText = ""
-                            }
+                        .background(
+                            surfaceColor,
+                            RoundedCornerShape(14.dp)
                         )
+                        .padding(16.dp),
+                    decorationBox = { innerTextField ->
+                        Box {
+                            if (searchText.isEmpty()) {
+                                Text(
+                                    "جستجوی نام آهنگ یا خواننده...",
+                                    color = secondaryTextColor
+                                )
+                            }
+                            innerTextField()
+                        }
                     }
-                }
+                )
 
                 Spacer(Modifier.height(12.dp))
 
-                // LIBRARY TABS
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Panel),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    LibraryTab(
-                        title = "♫  ALL SONGS",
-                        selected = !favoritesOnly,
+                    FilterButton(
+                        text = "همه آهنگ‌ها",
+                        selected = !showFavorites,
                         accent = accent,
                         modifier = Modifier.weight(1f)
                     ) {
-                        favoritesOnly = false
+                        showFavorites = false
                     }
 
-                    LibraryTab(
-                        title = "♥  FAVORITES",
-                        selected = favoritesOnly,
+                    FilterButton(
+                        text = "علاقه‌مندی‌ها ♥",
+                        selected = showFavorites,
                         accent = accent,
                         modifier = Modifier.weight(1f)
                     ) {
-                        favoritesOnly = true
+                        showFavorites = true
                     }
+
+                    PlayerButton(
+                        text = "↻",
+                        accent = accent,
+                        style = settings.buttonStyle,
+                        onClick = { loadTracks() }
+                    )
                 }
 
                 Spacer(Modifier.height(12.dp))
+
+                // TRACK LIST
 
                 if (!permissionGranted) {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = Panel)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(22.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                "برای نمایش موسیقی‌ها اجازه دسترسی لازم است.",
-                                color = Color.White
-                            )
-                            Spacer(Modifier.height(12.dp))
-                            Button(
-                                onClick = {
-                                    requestPermission.launch(permission)
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = accent
-                                )
-                            ) {
-                                Text("اجازه دسترسی", color = Color.Black)
-                            }
-                        }
-                    }
-                } else if (visibleTracks.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(130.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Panel),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            if (tracks.isEmpty()) "No music found"
-                            else if (favoritesOnly) "هنوز آهنگ محبوبی انتخاب نشده"
-                            else "آهنگی با این نام پیدا نشد",
-                            color = Muted,
-                            fontSize = 13.sp
-                        )
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 420.dp),
-                        userScrollEnabled = false,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        itemsIndexed(visibleTracks) { _, indexed ->
-                            val originalIndex = indexed.index
-                            val track = indexed.value
-                            val isSelected = selected == originalIndex
-                            val favorite = track.id in favorites
-
-                            TrackRow(
-                                track = track,
-                                selected = isSelected,
-                                playing = playing && isSelected,
-                                favorite = favorite,
-                                accent = accent,
-                                onClick = {
-                                    selected = originalIndex
-                                    onPlayTrack(tracks, originalIndex)
-                                },
-                                onFavorite = {
-                                    favorites = if (favorite) {
-                                        favorites - track.id
-                                    } else {
-                                        favorites + track.id
-                                    }
-                                }
-                            )
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(25.dp))
-
-                // FOOTER
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 18.dp),
-                    contentAlignment = Alignment.Center
-                ) {
                     Text(
-                        "亗 FARZAD MEDIA PLAYER 亗",
-                        color = accent.copy(alpha = 0.55f),
-                        fontSize = 10.sp,
-                        letterSpacing = 2.sp
+                        text = "برای نمایش موسیقی‌ها، دسترسی فایل صوتی لازم است.",
+                        color = secondaryTextColor
                     )
+                } else if (filteredTracks.isEmpty()) {
+                    Text(
+                        text = if (tracks.isEmpty()) {
+                            "هیچ آهنگی پیدا نشد."
+                        } else {
+                            "موردی پیدا نشد."
+                        },
+                        color = secondaryTextColor,
+                        modifier = Modifier.padding(24.dp)
+                    )
+                } else {
+                    filteredTracks.forEach { track ->
+                        val originalIndex = tracks.indexOfFirst {
+                            it.id == track.id
+                        }
+
+                        TrackRow(
+                            track = track,
+                            selected = tracks.getOrNull(selectedTrack)?.id == track.id,
+                            favorite = favorites.contains(track.id),
+                            accent = accent,
+                            surface = surfaceColor,
+                            secondaryText = secondaryTextColor,
+                            onClick = { playTrack(originalIndex) },
+                            onFavorite = {
+                                favorites = if (favorites.contains(track.id)) {
+                                    favorites - track.id
+                                } else {
+                                    favorites + track.id
+                                }
+                            }
+                        )
+
+                        Spacer(Modifier.height(7.dp))
+                    }
                 }
+
+                Spacer(Modifier.height(28.dp))
+
+                Text(
+                    text = "亗 FARZAD MEDIA PLAYER 亗",
+                    color = accent.copy(alpha = 0.7f),
+                    fontSize = 11.sp
+                )
+
+                Spacer(Modifier.height(15.dp))
             }
         }
-
-        if (showSettings) {
-            AlertDialog(
-                onDismissRequest = { showSettings = false },
-                containerColor = Panel,
-                title = {
-                    Text(
-                        "PLAYER SETTINGS",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold
-                    )
-                },
-                text = {
-                    Column {
-                        Text(
-                            "انتخاب رنگ برنامه",
-                            color = Muted,
-                            fontSize = 13.sp
-                        )
-                        Spacer(Modifier.height(15.dp))
-
-                        ThemeChip(
-                            "GREEN",
-                            Color(0xFF20D887),
-                            accent
-                        ) {
-                            accent = Color(0xFF20D887)
-                        }
-
-                        ThemeChip(
-                            "BLUE",
-                            Color(0xFF299AFF),
-                            accent
-                        ) {
-                            accent = Color(0xFF299AFF)
-                        }
-
-                        ThemeChip(
-                            "RED",
-                            Color(0xFFFF4965),
-                            accent
-                        ) {
-                            accent = Color(0xFFFF4965)
-                        }
-
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            "تنظیمات پیشرفته در مراحل بعد اضافه می‌شوند.",
-                            color = Muted,
-                            fontSize = 11.sp
-                        )
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = { showSettings = false }) {
-                        Text("بستن", color = accent)
-                    }
-                }
-            )
-        }
     }
-}
 
-@Composable
-private fun SectionHeader(
-    title: String,
-    subtitle: String,
-    accent: Color
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .width(4.dp)
-                .height(28.dp)
-                .background(accent, RoundedCornerShape(5.dp))
-        )
-
-        Spacer(Modifier.width(10.dp))
-
-        Column {
-            Text(
-                title,
-                color = Color.White,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 2.sp
-            )
-            Text(
-                subtitle,
-                color = Muted,
-                fontSize = 10.sp
-            )
-        }
-    }
-}
-
-@Composable
-private fun ThemeChip(
-    title: String,
-    color: Color,
-    selectedColor: Color,
-    onClick: () -> Unit
-) {
-    val selected = color == selectedColor
-
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(
-                if (selected) color.copy(alpha = 0.18f)
-                else PanelLight
-            )
-            .clickable { onClick() }
-            .padding(horizontal = 15.dp, vertical = 11.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            title,
-            color = color,
-            fontWeight = FontWeight.Bold,
-            fontSize = 10.sp,
-            letterSpacing = 1.sp
+    if (showSettings) {
+        SettingsDialog(
+            settings = settings,
+            onSettingsChange = { updateSettings(it) },
+            onReset = {
+                updateSettings(SettingsStore.reset(context))
+            },
+            onDismiss = { showSettings = false }
         )
     }
 }
 
 @Composable
-private fun ControlButton(
-    symbol: String,
-    description: String,
-    onClick: () -> Unit
+private fun PlayerButton(
+    text: String,
+    accent: Color,
+    style: String,
+    onClick: () -> Unit,
+    large: Boolean = false
 ) {
+    val shape = when (style) {
+        "SQUARE" -> RoundedCornerShape(5.dp)
+        else -> RoundedCornerShape(16.dp)
+    }
+
+    val background = when (style) {
+        "COLORFUL" -> Brush.linearGradient(
+            listOf(accent, accent.copy(alpha = 0.55f))
+        )
+        "NEON" -> Brush.linearGradient(
+            listOf(
+                accent.copy(alpha = 0.25f),
+                Color.Transparent
+            )
+        )
+        else -> Brush.linearGradient(
+            listOf(
+                accent.copy(alpha = 0.18f),
+                accent.copy(alpha = 0.08f)
+            )
+        )
+    }
+
     Box(
         modifier = Modifier
-            .size(48.dp)
-            .clip(CircleShape)
+            .size(
+                width = if (large) 64.dp else 46.dp,
+                height = if (large) 64.dp else 46.dp
+            )
+            .background(background, shape)
+            .border(
+                width = if (style == "NEON") 1.5.dp else 0.8.dp,
+                color = accent.copy(alpha = 0.75f),
+                shape = shape
+            )
             .clickable { onClick() },
         contentAlignment = Alignment.Center
     ) {
         Text(
-            symbol,
-            color = Color.White,
-            fontSize = 25.sp,
+            text = text,
+            color = accent,
+            fontSize = if (large) 25.sp else 19.sp,
             fontWeight = FontWeight.Bold
         )
     }
 }
 
 @Composable
-private fun SmallControl(
-    title: String,
-    symbol: String,
-    active: Boolean,
-    accent: Color,
-    onClick: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 7.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(
-            symbol,
-            color = if (active) accent else Muted,
-            fontSize = 22.sp
-        )
-        Text(
-            title,
-            color = if (active) accent else Muted,
-            fontSize = 8.sp,
-            fontWeight = FontWeight.Bold
-        )
-    }
-}
-
-@Composable
-private fun LibraryTab(
-    title: String,
+private fun FilterButton(
+    text: String,
     selected: Boolean,
     accent: Color,
     modifier: Modifier = Modifier,
@@ -1032,19 +852,25 @@ private fun LibraryTab(
 ) {
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
+            .height(44.dp)
             .background(
-                if (selected) accent.copy(alpha = 0.15f)
-                else Color.Transparent
+                if (selected) accent.copy(alpha = 0.2f)
+                else Color.Transparent,
+                RoundedCornerShape(12.dp)
+            )
+            .border(
+                1.dp,
+                if (selected) accent else Color.Gray.copy(alpha = 0.3f),
+                RoundedCornerShape(12.dp)
             )
             .clickable { onClick() }
-            .padding(vertical = 13.dp),
+            .padding(horizontal = 8.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
-            title,
-            color = if (selected) accent else Muted,
-            fontSize = 10.sp,
+            text = text,
+            color = if (selected) accent else Color.Gray,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Bold
         )
     }
@@ -1054,140 +880,687 @@ private fun LibraryTab(
 private fun TrackRow(
     track: Track,
     selected: Boolean,
-    playing: Boolean,
     favorite: Boolean,
     accent: Color,
+    surface: Color,
+    secondaryText: Color,
     onClick: () -> Unit,
     onFavorite: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
             .background(
-                if (selected) accent.copy(alpha = 0.13f)
-                else Panel
+                if (selected) accent.copy(alpha = 0.14f) else surface,
+                RoundedCornerShape(15.dp)
+            )
+            .border(
+                1.dp,
+                if (selected) accent.copy(alpha = 0.6f)
+                else Color.Gray.copy(alpha = 0.12f),
+                RoundedCornerShape(15.dp)
             )
             .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+
         Box(
             modifier = Modifier
-                .size(45.dp)
-                .clip(RoundedCornerShape(13.dp))
+                .size(42.dp)
                 .background(
-                    if (selected) accent.copy(alpha = 0.2f)
-                    else PanelLight
+                    accent.copy(alpha = 0.15f),
+                    RoundedCornerShape(12.dp)
                 ),
             contentAlignment = Alignment.Center
         ) {
             Text(
-                if (playing) "♫" else "♪",
+                text = if (selected) "♫" else "♪",
                 color = accent,
-                fontSize = 24.sp
+                fontSize = 23.sp,
+                fontWeight = FontWeight.Bold
             )
         }
 
         Spacer(Modifier.width(12.dp))
 
-        Column(Modifier.weight(1f)) {
+        Column(
+            modifier = Modifier.weight(1f)
+        ) {
             Text(
-                track.title,
-                color = if (selected) accent else Color.White,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
+                text = track.title,
+                fontSize = 14.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
 
-            Spacer(Modifier.height(4.dp))
-
             Text(
-                track.artist,
-                color = Muted,
+                text = track.artist,
                 fontSize = 11.sp,
+                color = secondaryText,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
 
-        Text(
-            if (favorite) "♥" else "♡",
-            color = if (favorite) accent else Muted,
-            fontSize = 23.sp,
+        Box(
             modifier = Modifier
-                .clickable { onFavorite() }
-                .padding(horizontal = 8.dp, vertical = 5.dp)
-        )
+                .size(40.dp)
+                .clickable { onFavorite() },
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = if (favorite) "♥" else "♡",
+                color = if (favorite) Color(0xFFFF4F75) else secondaryText,
+                fontSize = 23.sp
+            )
+        }
     }
 }
 
 @Composable
-private fun MusicVisualizer(
+private fun FarzadVisualizer(
     accent: Color,
-    playing: Boolean,
-    modifier: Modifier = Modifier
+    mode: String,
+    count: Int,
+    thickness: Int
 ) {
-    val transition = rememberInfiniteTransition(label = "visualizer")
+    var frame by remember { mutableIntStateOf(0) }
 
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = 1500,
-                easing = LinearEasing
-            )
-        ),
-        label = "visualizer-phase"
-    )
+    LaunchedEffect(Unit) {
+        while (true) {
+            frame++
+            delay(65)
+        }
+    }
 
-    Canvas(modifier = modifier) {
-        val count = 42
-        val gap = 4.dp.toPx()
-        val barWidth = (size.width - gap * (count - 1)) / count
-        val centerY = size.height / 2f
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(75.dp)
+    ) {
+        val total = count.coerceIn(12, 64)
+        val barWidth = thickness.coerceIn(2, 9).dp.toPx()
+        val gap = ((size.width - total * barWidth) / (total + 1))
+            .coerceAtLeast(1f)
 
-        for (i in 0 until count) {
-            val wave = abs(
-                sin(
-                    phase + i * 0.38f
-                )
-            )
+        for (i in 0 until total) {
+            val wave = kotlin.math.abs(
+                kotlin.math.sin((i + frame * 0.12) * 0.35)
+            ).toFloat()
 
-            val heightFactor = if (playing) {
-                0.15f + wave * 0.85f
+            val wave2 = kotlin.math.abs(
+                kotlin.math.cos((i * 0.21 + frame * 0.08))
+            ).toFloat()
+
+            val heightFactor = if (mode == "WAVE") {
+                0.25f + wave * 0.55f
             } else {
-                0.12f + (i % 5) * 0.035f
+                0.12f + wave * wave2 * 0.88f
             }
 
             val barHeight = size.height * heightFactor
 
+            val x = gap + i * (barWidth + gap)
+
             drawRoundRect(
                 color = accent.copy(
-                    alpha = if (playing) 0.65f + wave * 0.35f else 0.35f
+                    alpha = 0.55f + wave * 0.45f
                 ),
-                topLeft = androidx.compose.ui.geometry.Offset(
-                    x = i * (barWidth + gap),
-                    y = centerY - barHeight / 2f
+                topLeft = Offset(
+                    x,
+                    (size.height - barHeight) / 2
                 ),
-                size = androidx.compose.ui.geometry.Size(
-                    width = barWidth,
-                    height = barHeight
+                size = Size(
+                    barWidth,
+                    barHeight
                 ),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(
-                    x = barWidth,
-                    y = barWidth
-                )
+                cornerRadius = CornerRadius(barWidth)
             )
         }
     }
 }
 
 private fun formatTime(milliseconds: Long): String {
-    val totalSeconds = milliseconds / 1000
+    val totalSeconds = (milliseconds / 1000).coerceAtLeast(0)
     val minutes = totalSeconds / 60
     val seconds = totalSeconds % 60
-    return "%d:%02d".format(minutes, seconds)
+
+    return String.format(
+        Locale.US,
+        "%02d:%02d",
+        minutes,
+        seconds
+    )
+}
+
+private fun parseHexColor(hex: String): Color {
+    return try {
+        Color(AndroidColor.parseColor(hex))
+    } catch (_: Exception) {
+        Color(0xFF20D887)
+    }
+}
+
+@Composable
+private fun SettingsDialog(
+    settings: PlayerSettings,
+    onSettingsChange: (PlayerSettings) -> Unit,
+    onReset: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var customColorText by remember(settings.customColor) {
+        mutableStateOf(settings.customColor)
+    }
+
+    val accent = when (settings.colorMode) {
+        "BLUE" -> Color(0xFF2196F3)
+        "RED" -> Color(0xFFF44336)
+        "CUSTOM" -> parseHexColor(settings.customColor)
+        "MULTICOLOR" -> Color(0xFFB05CFF)
+        "BASS_ROTATE" -> Color(0xFF20D887)
+        else -> Color(0xFF20D887)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = if (settings.dark) {
+            Color(0xFF1B1F25)
+        } else {
+            Color(0xFFF8F9FB)
+        },
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "⚙ تنظیمات FARZAD",
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = accent,
+                    modifier = Modifier.weight(1f)
+                )
+
+                Text(
+                    text = "✕",
+                    color = Color.Gray,
+                    modifier = Modifier
+                        .clickable { onDismiss() }
+                        .padding(8.dp)
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 540.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+
+                // APPEARANCE
+
+                SettingSection("ظاهر برنامه")
+
+                SettingChoiceRow(
+                    title = "حالت نمایش",
+                    selected = if (settings.dark) "DARK" else "LIGHT",
+                    options = listOf(
+                        "DARK" to "تاریک",
+                        "LIGHT" to "روشن"
+                    ),
+                    accent = accent
+                ) { value ->
+                    onSettingsChange(
+                        settings.copy(dark = value == "DARK")
+                    )
+                }
+
+                Divider(color = Color.Gray.copy(alpha = 0.2f))
+
+                // COLOR MODE
+
+                SettingSection("رنگ و تم")
+
+                SettingChoiceRow(
+                    title = "حالت رنگ",
+                    selected = settings.colorMode,
+                    options = listOf(
+                        "GREEN" to "سبز",
+                        "BLUE" to "آبی",
+                        "RED" to "قرمز",
+                        "MULTICOLOR" to "چندرنگ",
+                        "BASS_ROTATE" to "چرخش سه‌رنگ با بیس",
+                        "CUSTOM" to "دلخواه"
+                    ),
+                    accent = accent
+                ) { value ->
+                    onSettingsChange(
+                        settings.copy(colorMode = value)
+                    )
+                }
+
+                if (settings.colorMode == "CUSTOM") {
+                    Text(
+                        text = "کد رنگ دلخواه (HEX)",
+                        fontSize = 13.sp
+                    )
+
+                    OutlinedTextField(
+                        value = customColorText,
+                        onValueChange = { customColorText = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("#RRGGBB") }
+                    )
+
+                    SettingActionButton(
+                        text = "اعمال رنگ دلخواه",
+                        accent = accent
+                    ) {
+                        val normalized = customColorText.trim()
+                        if (
+                            normalized.matches(
+                                Regex("^#([A-Fa-f0-9]{6})$")
+                            )
+                        ) {
+                            onSettingsChange(
+                                settings.copy(customColor = normalized)
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    listOf(
+                        "#20D887",
+                        "#2196F3",
+                        "#F44336",
+                        "#FF9800",
+                        "#9C27B0"
+                    ).forEach { colorHex ->
+                        val swatch = parseHexColor(colorHex)
+
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .background(swatch, CircleShape)
+                                .border(
+                                    2.dp,
+                                    if (settings.customColor == colorHex) {
+                                        Color.White
+                                    } else {
+                                        Color.Transparent
+                                    },
+                                    CircleShape
+                                )
+                                .clickable {
+                                    customColorText = colorHex
+                                    onSettingsChange(
+                                        settings.copy(
+                                            colorMode = "CUSTOM",
+                                            customColor = colorHex
+                                        )
+                                    )
+                                }
+                        )
+                    }
+                }
+
+                Divider(color = Color.Gray.copy(alpha = 0.2f))
+
+                // BUTTON STYLE
+
+                SettingSection("سبک دکمه‌ها")
+
+                SettingChoiceRow(
+                    title = "ظاهر دکمه",
+                    selected = settings.buttonStyle,
+                    options = listOf(
+                        "ROUNDED" to "گرد",
+                        "SQUARE" to "مربعی",
+                        "NEON" to "نئونی",
+                        "COLORFUL" to "رنگی"
+                    ),
+                    accent = accent
+                ) { value ->
+                    onSettingsChange(
+                        settings.copy(buttonStyle = value)
+                    )
+                }
+
+                Divider(color = Color.Gray.copy(alpha = 0.2f))
+
+                // FONT
+
+                SettingSection("فونت")
+
+                SettingChoiceRow(
+                    title = "نوع فونت",
+                    selected = settings.font,
+                    options = listOf(
+                        "SANS" to "معمولی",
+                        "SERIF" to "سریف",
+                        "MONO" to "تک‌فاصله"
+                    ),
+                    accent = accent
+                ) { value ->
+                    onSettingsChange(
+                        settings.copy(font = value)
+                    )
+                }
+
+                Text(
+                    text = "اندازه فونت: ${settings.fontSize}",
+                    fontSize = 13.sp
+                )
+
+                Slider(
+                    value = settings.fontSize.toFloat(),
+                    onValueChange = {
+                        onSettingsChange(
+                            settings.copy(fontSize = it.toInt())
+                        )
+                    },
+                    valueRange = 11f..22f,
+                    steps = 10,
+                    colors = SliderDefaults.colors(
+                        thumbColor = accent,
+                        activeTrackColor = accent
+                    )
+                )
+
+                Divider(color = Color.Gray.copy(alpha = 0.2f))
+
+                // VISUALIZER
+
+                SettingSection("تنظیمات ویژوالایزر")
+
+                SettingSwitch(
+                    title = "فعال بودن ویژوالایزر",
+                    checked = settings.visualizerEnabled,
+                    accent = accent
+                ) {
+                    onSettingsChange(
+                        settings.copy(visualizerEnabled = it)
+                    )
+                }
+
+                SettingChoiceRow(
+                    title = "نوع ویژوالایزر",
+                    selected = settings.visualizer,
+                    options = listOf(
+                        "BARS" to "میله‌ای",
+                        "WAVE" to "موجی"
+                    ),
+                    accent = accent
+                ) { value ->
+                    onSettingsChange(
+                        settings.copy(visualizer = value)
+                    )
+                }
+
+                Text(
+                    text = "تعداد میله‌ها: ${settings.barCount}",
+                    fontSize = 13.sp
+                )
+
+                Slider(
+                    value = settings.barCount.toFloat(),
+                    onValueChange = {
+                        onSettingsChange(
+                            settings.copy(barCount = it.toInt())
+                        )
+                    },
+                    valueRange = 12f..64f,
+                    steps = 51,
+                    colors = SliderDefaults.colors(
+                        thumbColor = accent,
+                        activeTrackColor = accent
+                    )
+                )
+
+                Text(
+                    text = "ضخامت میله‌ها: ${settings.barThickness}",
+                    fontSize = 13.sp
+                )
+
+                Slider(
+                    value = settings.barThickness.toFloat(),
+                    onValueChange = {
+                        onSettingsChange(
+                            settings.copy(barThickness = it.toInt())
+                        )
+                    },
+                    valueRange = 2f..9f,
+                    steps = 6,
+                    colors = SliderDefaults.colors(
+                        thumbColor = accent,
+                        activeTrackColor = accent
+                    )
+                )
+
+                Divider(color = Color.Gray.copy(alpha = 0.2f))
+
+                // ICON STYLE
+
+                SettingSection("آیکون‌های برنامه")
+
+                SettingChoiceRow(
+                    title = "حالت آیکون موسیقی",
+                    selected = settings.iconMode,
+                    options = listOf(
+                        "NOTE" to "نت",
+                        "DISC" to "دیسک",
+                        "BARS" to "میله",
+                        "WAVE" to "موج"
+                    ),
+                    accent = accent
+                ) { value ->
+                    onSettingsChange(
+                        settings.copy(iconMode = value)
+                    )
+                }
+
+                Divider(color = Color.Gray.copy(alpha = 0.2f))
+
+                // SEEK STEP
+
+                SettingSection("تنظیمات پخش")
+
+                SettingChoiceRow(
+                    title = "میزان پرش زمانی",
+                    selected = settings.seekStep.toString(),
+                    options = listOf(
+                        "5" to "۵ ثانیه",
+                        "10" to "۱۰ ثانیه"
+                    ),
+                    accent = accent
+                ) { value ->
+                    onSettingsChange(
+                        settings.copy(seekStep = value.toInt())
+                    )
+                }
+
+                Divider(color = Color.Gray.copy(alpha = 0.2f))
+
+                SettingSection("راهنما")
+
+                Text(
+                    text = """
+                        ▶ پخش و توقف: دکمه وسط
+                        ⏮ آهنگ قبلی
+                        ⏭ آهنگ بعدی
+                        ⏪ و ⏩ پرش زمانی
+                        ♥ افزودن به علاقه‌مندی‌ها
+                        ⚙ تغییر تنظیمات ظاهری
+                    """.trimIndent(),
+                    fontSize = 13.sp,
+                    lineHeight = 24.sp
+                )
+
+                SettingActionButton(
+                    text = "بازگشت به تنظیمات اولیه",
+                    accent = Color(0xFFE05A5A)
+                ) {
+                    onReset()
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(
+                    text = "بستن",
+                    color = accent
+                )
+            }
+        }
+    )
+}
+
+@Composable
+private fun SettingSection(title: String) {
+    Text(
+        text = title,
+        fontSize = 15.sp,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.primary
+    )
+}
+
+@Composable
+private fun SettingChoiceRow(
+    title: String,
+    selected: String,
+    options: List<Pair<String, String>>,
+    accent: Color,
+    onSelect: (String) -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        Text(
+            text = title,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium
+        )
+
+        options.forEach { option ->
+            val isSelected = selected == option.first
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        if (isSelected) accent.copy(alpha = 0.13f)
+                        else Color.Gray.copy(alpha = 0.07f),
+                        RoundedCornerShape(10.dp)
+                    )
+                    .border(
+                        1.dp,
+                        if (isSelected) accent
+                        else Color.Gray.copy(alpha = 0.2f),
+                        RoundedCornerShape(10.dp)
+                    )
+                    .clickable {
+                        onSelect(option.first)
+                    }
+                    .padding(11.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(17.dp)
+                        .background(
+                            if (isSelected) accent else Color.Transparent,
+                            CircleShape
+                        )
+                        .border(
+                            1.dp,
+                            if (isSelected) accent else Color.Gray,
+                            CircleShape
+                        )
+                )
+
+                Spacer(Modifier.width(10.dp))
+
+                Text(
+                    text = option.second,
+                    fontSize = 13.sp,
+                    color = if (isSelected) accent else Color.Unspecified,
+                    fontWeight = if (isSelected) {
+                        FontWeight.Bold
+                    } else {
+                        FontWeight.Normal
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingSwitch(
+    title: String,
+    checked: Boolean,
+    accent: Color,
+    onChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            fontSize = 13.sp,
+            modifier = Modifier.weight(1f)
+        )
+
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = accent,
+                checkedTrackColor = accent.copy(alpha = 0.4f)
+            )
+        )
+    }
+}
+
+@Composable
+private fun SettingActionButton(
+    text: String,
+    accent: Color,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                accent.copy(alpha = 0.12f),
+                RoundedCornerShape(12.dp)
+            )
+            .border(
+                1.dp,
+                accent.copy(alpha = 0.6f),
+                RoundedCornerShape(12.dp)
+            )
+            .clickable { onClick() }
+            .padding(14.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            color = accent,
+            fontWeight = FontWeight.Bold,
+            fontSize = 13.sp
+        )
+    }
 }
